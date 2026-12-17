@@ -1,0 +1,6 @@
+streamlit>=1.38.0
+requests>=2.31.0
+beautifulsoup4>=4.12.0
+Pillow>=10.0.0
+# Opcional: habilita copy via Groq
+# groq>=0.11.0
