@@ -23,12 +23,15 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 try:
     from moviepy.editor import AudioFileClip, ImageClip, concatenate_videoclips
 except ImportError:
-    from moviepy import AudioFileClip, ImageClip, concatenate_videoclips
+    try:
+        from moviepy import AudioFileClip, ImageClip, concatenate_videoclips
+    except ImportError:  # A imagem continua disponível sem a dependência de vídeo.
+        AudioFileClip = ImageClip = concatenate_videoclips = None
 
 
 USER_AGENT = "NexusBot-CreativeGenerator/1.0"
@@ -183,6 +186,83 @@ def fit_product(source: Path, size: tuple[int, int]) -> Image.Image:
         return ImageOps.fit(image.convert("RGB"), size, method=Image.Resampling.LANCZOS, centering=(0.5, 0.42))
 
 
+def contain_product(source: Path, size: tuple[int, int]) -> Image.Image:
+    """Preserva a proporção do produto em vez de esticá-lo para preencher o frame."""
+    with Image.open(source) as image:
+        return ImageOps.contain(image.convert("RGB"), size, method=Image.Resampling.LANCZOS)
+
+
+def product_benefit(title: str) -> str:
+    text = str(title).lower()
+    rules = (
+        (("fone", "headphone", "bluetooth", "ruído"), "Mais foco para ouvir o que importa."),
+        (("organizador", "cozinha", "gaveta", "armário"), "Mais ordem, menos tempo procurando."),
+        (("power bank", "carregador", "bateria"), "Energia para acompanhar sua rotina."),
+        (("luminária", "monitor", "led", "luz"), "Uma rotina mais confortável e produtiva."),
+        (("massagem", "massageador", "muscular"), "Relaxamento prático depois de um dia intenso."),
+        (("aspirador", "limpeza"), "Limpeza rápida sem complicar."),
+    )
+    for terms, benefit in rules:
+        if any(term in text for term in terms):
+            return benefit
+    return "Uma solução prática para facilitar sua rotina."
+
+
+def rounded_mask(size: tuple[int, int], radius: int = 32) -> Image.Image:
+    mask = Image.new("L", size, 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=255)
+    return mask
+
+
+def make_ad_frame(product: ProductData, source: Path, size: tuple[int, int], headline: str, subline: str, scene: int = 0) -> Image.Image:
+    """Monta um frame publicitário com produto preservado e composição editorial."""
+    width, height = size
+    background = fit_product(source, size).filter(ImageFilter.GaussianBlur(22))
+    overlay = Image.new("RGBA", size, (5, 12, 24, 170))
+    background = Image.alpha_composite(background.convert("RGBA"), overlay).convert("RGB")
+    draw = ImageDraw.Draw(background)
+    accent = "#67e8b5"
+    white = "#f8fafc"
+    muted = "#cbd5e1"
+    small = load_font(max(24, width // 36), bold=True)
+    headline_font = load_font(max(48, width // 15), bold=True)
+    body = load_font(max(28, width // 30))
+    cta_font = load_font(max(24, width // 34), bold=True)
+
+    # Cartão do produto: preserva proporção, borda e sombra visual.
+    card_w, card_h = int(width * .78), int(height * .40)
+    card_x, card_y = (width - card_w) // 2, int(height * .16)
+    shadow = Image.new("RGBA", size, (0, 0, 0, 0))
+    shadow_draw = ImageDraw.Draw(shadow)
+    shadow_draw.rounded_rectangle((card_x + 10, card_y + 14, card_x + card_w + 10, card_y + card_h + 14), radius=34, fill=(0, 0, 0, 130))
+    background = Image.alpha_composite(background.convert("RGBA"), shadow).convert("RGB")
+    draw = ImageDraw.Draw(background)
+    draw.rounded_rectangle((card_x, card_y, card_x + card_w, card_y + card_h), radius=34, fill="#f8fafc")
+    product_img = contain_product(source, (card_w - 70, card_h - 70))
+    px = card_x + (card_w - product_img.width) // 2
+    py = card_y + (card_h - product_img.height) // 2
+    background.paste(product_img, (px, py), rounded_mask(product_img.size, 18))
+    draw = ImageDraw.Draw(background)
+
+    draw.text((54, 62), "NEXUS SELECT", font=small, fill=accent)
+    title_lines = wrap_text_by_width(draw, headline, headline_font, width - 108, max_lines=2)
+    text_y = int(height * .61)
+    for line in title_lines:
+        draw.text((54, text_y), line, font=headline_font, fill=white)
+        text_y += headline_font.size + 8
+    for line in wrap_text_by_width(draw, subline, body, width - 108, max_lines=2):
+        draw.text((54, text_y + 12), line, font=body, fill=muted)
+        text_y += body.size + 10
+    cta = "VER OFERTA OFICIAL"
+    cta_w = draw.textbbox((0, 0), cta, font=cta_font)[2] + 62
+    cta_y = height - 112
+    draw.rounded_rectangle((54, cta_y, 54 + cta_w, cta_y + 62), radius=18, fill=accent)
+    draw.text((85, cta_y + 17), cta, font=cta_font, fill="#06130b")
+    if scene == 2:
+        draw.text((width - 360, cta_y + 20), "Confira preço e disponibilidade", font=body, fill=muted)
+    return background
+
+
 def draw_gradient(image: Image.Image, start_y: int) -> None:
     pixels = image.load()
     width, height = image.size
@@ -194,24 +274,8 @@ def draw_gradient(image: Image.Image, start_y: int) -> None:
 
 
 def make_image_a(product: ProductData, source: Path, output_dir: Path) -> Path:
-    canvas = fit_product(source, (1000, 1500))
-    draw_gradient(canvas, 880)
-    draw = ImageDraw.Draw(canvas)
-    title_font = load_font(54, bold=True)
-    body_font = load_font(34)
-    cta_font = load_font(32, bold=True)
-    title = product.title.replace(" - Mercado Livre", "")
-    title = " ".join(title.split()[:5])
-    lines = wrap_text_by_width(draw, title, title_font, 890, max_lines=2)
-    y = 930
-    for line in lines:
-        draw.text((54, y), line, font=title_font, fill="white", stroke_width=1, stroke_fill="#111827")
-        y += 66
-    benefit = "Praticidade para o dia a dia"
-    draw.text((54, y + 12), benefit, font=body_font, fill="#dbeafe")
-    cta_box = (54, 1350, 470, 1430)
-    draw.rounded_rectangle(cta_box, radius=18, fill="#67e8f9")
-    draw.text((82, 1373), "VER OFERTA OFICIAL", font=cta_font, fill="#07111e")
+    title = " ".join(product.title.replace(" - Mercado Livre", "").split()[:8])
+    canvas = make_ad_frame(product, source, (1000, 1500), title, product_benefit(title))
     output = output_dir / "creative_image_a.jpg"
     canvas.save(output, quality=94, optimize=True)
     return output
@@ -232,55 +296,36 @@ def _subclip(audio, end: float):
     return method(0, end)
 
 
-def make_video_b(product: ProductData, source: Path, output_dir: Path, audio_path: Optional[Path] = None, caption_lines: Optional[list[str]] = None) -> Path:
+def make_video_b(product: ProductData, source: Path, output_dir: Path, audio_path: Optional[Path] = None, caption_lines: Optional[list[str]] = None, music_path: Optional[Path] = None) -> Path:
+    if concatenate_videoclips is None or ImageClip is None:
+        raise RuntimeError("MoviePy não está instalado. Adicione moviepy ao ambiente para gerar vídeo.")
     size = (1080, 1920)
     product_name = " ".join(product.title.replace(" - Mercado Livre", "").split()[:6]) or "Produto selecionado"
     marketplace = product.marketplace or "Mercado Livre"
-    price_line = f"Preço encontrado: {product.price}." if product.price else f"Veja preço e disponibilidade no {marketplace}."
+    price_line = f"Preço encontrado: {product.price}." if product.price else "Confira preço e disponibilidade na oferta oficial."
     captions = [str(item).strip() for item in (caption_lines or []) if str(item).strip()]
     hook_caption = captions[0] if captions else "Você ainda sofre com isso?"
     benefit_caption = captions[1] if len(captions) > 1 else f"Conheça uma solução prática para a rotina."
     cta_caption = captions[2] if len(captions) > 2 else price_line
-    scenes = [
-        (hook_caption, product_name),
-        (product_name, benefit_caption),
-        ("Oferta oficial", cta_caption),
-    ]
+    scenes = [(hook_caption, "Pare de improvisar e veja uma solução pensada para a rotina."), (product_name, product_benefit(product_name)), (benefit_caption, "Produto real, imagem do anúncio e oferta oficial."), ("Pronto para decidir?", cta_caption)]
     frame_paths = []
     for index, (headline, subline) in enumerate(scenes, start=1):
-        frame = fit_product(source, size)
-        draw_gradient(frame, 930)
-        draw = ImageDraw.Draw(frame)
-        headline_font = load_font(68, bold=True)
-        subline_font = load_font(36)
-        panel = (30, 980, 1050, 1840)
-        draw.rounded_rectangle(panel, radius=28, fill="#07111e")
-        headline_lines = wrap_text_by_width(draw, headline, headline_font, 900, max_lines=2)
-        y = 1060
-        for line in headline_lines:
-            draw.text((70, y), line, font=headline_font, fill="white", stroke_width=2, stroke_fill="#07111e")
-            y += 82
-        sub_y = y + 26
-        sub_lines = wrap_text_by_width(draw, subline, subline_font, 900, max_lines=3)
-        for sub_line in sub_lines:
-            draw.text((70, sub_y), sub_line, font=subline_font, fill="#dbeafe", stroke_width=1, stroke_fill="#07111e")
-            sub_y += 50
-        cta_text = "VER OFERTA OFICIAL"
-        cta_font = load_font(30, bold=True)
-        cta_width = draw.textbbox((0, 0), cta_text, font=cta_font)[2] + 76
-        cta_y = 1710
-        draw.rounded_rectangle((70, cta_y, 70 + cta_width, cta_y + 78), radius=20, fill="#72f1a8")
-        draw.text((108, cta_y + 23), cta_text, font=cta_font, fill="#06130b")
+        frame = make_ad_frame(product, source, size, headline, subline, scene=index - 1)
         frame_path = output_dir / f"video_frame_{index}.jpg"
         frame.save(frame_path, quality=92)
         frame_paths.append(frame_path)
 
-    clips = [_with_duration(ImageClip(str(path)), 3.3) for path in frame_paths]
+    clips = [_with_duration(ImageClip(str(path)), 2.8) for path in frame_paths]
     video = concatenate_videoclips(clips, method="compose")
     output = output_dir / "creative_video_b.mp4"
     if audio_path and audio_path.exists():
-        audio = AudioFileClip(str(audio_path))
-        video = _with_audio(video, _subclip(audio, min(audio.duration, video.duration)))
+        from moviepy.audio.AudioClip import CompositeAudioClip
+        voice = AudioFileClip(str(audio_path))
+        tracks = [_subclip(voice, min(voice.duration, video.duration)).volumex(1.0)]
+        if music_path and music_path.exists():
+            music = AudioFileClip(str(music_path))
+            tracks.append(_subclip(music, min(music.duration, video.duration)).volumex(0.11))
+        video = _with_audio(video, CompositeAudioClip(tracks))
     video.write_videofile(str(output), fps=24, codec="libx264", audio_codec="aac", logger=None)
     video.close()
     for clip in clips:

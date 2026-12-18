@@ -22,6 +22,7 @@ SEARCH_URLS = {
     "Shopee": "https://shopee.com.br/search?keyword={query}",
     "Amazon": "https://www.amazon.com.br/s?k={query}",
 }
+SHOPEE_API_URL = "https://shopee.com.br/api/v4/search/search_items"
 PRODUCT_HOSTS = {
     "Shopee": ("shopee.com.br", "shopee.co.th", "susercontent.com"),
     "Amazon": ("amazon.com.br", "amazon.com"),
@@ -153,6 +154,39 @@ def buscar_produtos_marketplace_web(marketplace: str, query: str, limit: int = 8
     return _card_results(soup, marketplace, limit, _json_results(soup, marketplace, limit))
 
 
+def buscar_produtos_shopee_publico(query: str, limit: int = 8) -> list[dict[str, Any]]:
+    """Tenta o retorno estruturado público antes do HTML da Shopee.
+
+    A função não usa cookie, sessão ou técnica de bypass. Quando a Shopee
+    responde bloqueio, o chamador recebe um erro explícito.
+    """
+    response = requests.get(
+        SHOPEE_API_URL,
+        params={"by": "relevancy", "keyword": query, "limit": limit, "newest": 0, "order": "desc", "page_type": "search"},
+        headers={"User-Agent": "Mozilla/5.0 (compatible; NexusBot/3.0)", "Accept": "application/json", "Accept-Language": "pt-BR,pt;q=0.9"},
+        timeout=TIMEOUT,
+    )
+    if response.status_code in {401, 403}:
+        raise MarketplaceMiningError("Shopee bloqueou a consulta pública; configure a Open Platform oficial.")
+    response.raise_for_status()
+    payload = response.json()
+    results = []
+    for row in payload.get("items", []) if isinstance(payload, dict) else []:
+        item = row.get("item_basic") or row.get("item") or row
+        if not isinstance(item, dict):
+            continue
+        item_id, shop_id = item.get("itemid") or item.get("item_id"), item.get("shopid") or item.get("shop_id")
+        title = str(item.get("name") or item.get("title") or "").strip()
+        image_id = str(item.get("image") or item.get("image_id") or "").strip()
+        if not item_id or not shop_id or len(title) < 8 or not image_id:
+            continue
+        image_url = f"https://down-br.img.susercontent.com/file/{image_id}"
+        results.append({"id": f"{shop_id}-{item_id}", "title": title[:180], "permalink": f"https://shopee.com.br/product/{shop_id}/{item_id}", "image_url": image_url, "price": None})
+        if len(results) >= limit:
+            break
+    return results
+
+
 def _normalise(item: dict[str, Any], marketplace: str, query: str) -> dict[str, Any]:
     title = str(item.get("title") or "").strip()
     permalink = str(item.get("permalink") or "").strip()
@@ -200,7 +234,16 @@ def buscar_produtos_marketplace(marketplace: str, query: str, limit: int = 8) ->
         if not results:
             results = buscar_produtos_mercado_livre_web(query, limit=limit)
         return [{**item, "marketplace": marketplace} for item in results]
+    if marketplace == "Shopee":
+        try:
+            results = buscar_produtos_shopee_publico(query, limit)
+            if results:
+                return results
+        except MarketplaceMiningError:
+            raise
+        except Exception:
+            pass
     return buscar_produtos_marketplace_web(marketplace, query, limit)
 
 
-__all__ = ["MARKETPLACES", "MarketplaceMiningError", "buscar_produtos_marketplace", "buscar_produtos_marketplace_web", "obter_produto_marketplace"]
+__all__ = ["MARKETPLACES", "MarketplaceMiningError", "buscar_produtos_marketplace", "buscar_produtos_marketplace_web", "buscar_produtos_shopee_publico", "obter_produto_marketplace"]

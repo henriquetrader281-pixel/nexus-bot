@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -97,12 +98,15 @@ def generate_campaign_media(campaign: dict[str, Any], *, output_root: str | Path
         source = download_image(product, output_dir)
     audio_path = campaign.get("audio_path")
     audio = Path(audio_path) if audio_path and Path(audio_path).exists() else None
+    music_path = campaign.get("music_path") or os.getenv("NEXUS_MUSIC_PATH", "")
+    music = Path(music_path) if music_path and Path(music_path).exists() else None
     caption_lines = campaign.get("hooks") or campaign.get("keywords") or []
     fingerprint_payload = {
         "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
         "product": product.title,
         "caption_lines": caption_lines,
         "audio": str(audio) if audio else None,
+        "music": str(music) if music else None,
     }
     fingerprint = hashlib.sha256(json.dumps(fingerprint_payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
     manifest_path = output_dir / "campaign_manifest.json"
@@ -115,7 +119,7 @@ def generate_campaign_media(campaign: dict[str, Any], *, output_root: str | Path
             pass
 
     image_path = make_image_a(product, source, output_dir)
-    video_path = make_video_b(product, source, output_dir, audio, caption_lines=caption_lines)
+    video_path = make_video_b(product, source, output_dir, audio, caption_lines=caption_lines, music_path=music)
     source_digest = fingerprint_payload["source_sha256"]
 
     manifest = {
@@ -125,6 +129,7 @@ def generate_campaign_media(campaign: dict[str, Any], *, output_root: str | Path
         "hooks": campaign.get("hooks") or [],
         "caption": campaign.get("caption") or "",
         "audio_status": "ready" if audio else "not_available",
+        "music_status": "ready" if music else "not_configured",
         "source_image_path": str(source),
         "product": {
             "name": product.title,
@@ -141,6 +146,7 @@ def generate_campaign_media(campaign: dict[str, Any], *, output_root: str | Path
         "image_a": str(image_path),
         "video_b": str(video_path),
         "audio": str(audio) if audio else None,
+        "music": str(music) if music else None,
         "publication": "not_executed",
     }
     manifest_path.write_text(

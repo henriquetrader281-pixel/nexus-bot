@@ -26,9 +26,18 @@ def _audio_path(professional: bool, text: str = "") -> Path:
     return folder / f"{prefix}_{digest}.mp3"
 
 
+def _ad_script(texto: str, max_words: int = 70) -> str:
+    """Reduz copy longa a uma fala de anúncio com ritmo e CTA."""
+    clean = " ".join(str(texto or "").replace("#", "").split())
+    words = clean.split()
+    if len(words) <= max_words:
+        return clean
+    return " ".join(words[: max_words - 8]) + " Confira a oferta oficial e veja se faz sentido para você."
+
+
 def gerar_narração_ia(texto_roteiro, estilo="Profissional"):
     """Gera voz profissional ou usa gTTS como fallback, sem interromper a campanha."""
-    text = str(texto_roteiro or "").split("###")[0].strip()
+    text = _ad_script(str(texto_roteiro or "").split("###")[0].strip())
     if not text:
         return {"success": False, "error": "O roteiro de voz está vazio."}
 
@@ -51,7 +60,7 @@ def gerar_narração_ia(texto_roteiro, estilo="Profissional"):
         except Exception as exc:
             return {"success": False, "error": f"Fallback gTTS indisponível: {exc}"}
 
-    voice_id = "onwK4e9ZLuTAKqWWpk49"
+    voice_id = _secret("ELEVENLABS_VOICE_ID") or "onwK4e9ZLuTAKqWWpk49"
     url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
     headers = {"Accept": "audio/mpeg", "Content-Type": "application/json", "xi-api-key": api_key}
     data = {
